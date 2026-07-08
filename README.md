@@ -32,6 +32,9 @@ Companion project: [projstatus](https://github.com/alecmandla/projstatus),
 a live task-hierarchy dashboard built to sit in that top-right pane —
 `ai-layout` auto-detects it and wires it in.
 
+<!-- demo gif: brew install vhs && vhs docs/demo.tape, then uncomment -->
+<!-- ![ai-layout demo](docs/demo.gif) -->
+
 ## Verbs
 
 Verbs act, flags modify, config declares commands.
