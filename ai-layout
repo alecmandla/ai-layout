@@ -155,9 +155,11 @@ EOF
       done
     }
 
-    # Focus pane $1 and run $2 in it.
+    # Focus pane $1 and run $2 in it. Unlike split's -i (a command to run),
+    # focus's -i sends raw input to the surface — without the trailing
+    # newline the command sits typed-but-not-executed.
     _ail_run() {
-      supacode surface focus -t "$tab" -s "$1" -i "$2" >/dev/null 2>&1
+      supacode surface focus -t "$tab" -s "$1" -i "$2"$'\n' >/dev/null 2>&1
     }
 
   else  # tmux
