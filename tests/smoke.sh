@@ -88,6 +88,10 @@ if want nobackend; then
   out="$( (cd "$d" && env PATH="$STUBS:/usr/bin:/bin" TMUX= SUPACODE_WORKTREE_ID= AI_LAYOUT_BACKEND= "$SCRIPT" 2>&1) )"
   assert_contains "no backend: error message" "$out" "no supported multiplexer"
   assert_not_contains "no backend: AI not launched" "$out" "AI-LAUNCHED"
+
+  # help works anywhere — no multiplexer required
+  out="$( (cd "$d" && env PATH="$STUBS:/usr/bin:/bin" TMUX= SUPACODE_WORKTREE_ID= AI_LAYOUT_BACKEND= "$SCRIPT" help 2>&1) )"
+  assert_contains "no backend: help still answers" "$out" "build the layout"
 fi
 
 # --- tmux backend --------------------------------------------------------------

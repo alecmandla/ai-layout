@@ -55,6 +55,27 @@
 ai-layout() {
   emulate -L zsh
 
+  # help needs no multiplexer — answer it before backend detection.
+  case "$1" in
+    help|-h|--help)
+      cat <<'EOF'
+ai-layout — build an AI workspace in the current tab (Supacode) or window (tmux)
+
+  ai-layout [--ai <cmd>]     build the layout: AI tool (left) ·
+                             project status (top-right) · yazi (bottom-right)
+  ai-layout test [<cmd>]     create-or-focus the test pane; run <cmd>
+                             (default: TEST_CMD from .ai-layout, else a shell)
+  ai-layout deploy [<cmd>]   same pane; run <cmd> (default: DEPLOY_CMD)
+  ai-layout help             this help
+
+Per-repo config: committed .ai-layout at the repo root (sourced zsh):
+  AI_CMD, STATUS_CMD (unset = auto projstatus --watch), TEST_CMD, DEPLOY_CMD,
+  TEST_AUTOSTART=1, TEST_PLACEMENT=right|below
+EOF
+      return 0
+      ;;
+  esac
+
   # ── backend detection ───────────────────────────────────────────────
   local backend="${AI_LAYOUT_BACKEND:-}"
   if [[ -z "$backend" ]]; then
@@ -214,23 +235,6 @@ ai-layout() {
       fi
       _ail_run_pane "$verb" "$cmd"
       return
-      ;;
-    help|-h|--help)
-      cat <<'EOF'
-ai-layout — build an AI workspace in the current tab (Supacode) or window (tmux)
-
-  ai-layout [--ai <cmd>]     build the layout: AI tool (left) ·
-                             project status (top-right) · yazi (bottom-right)
-  ai-layout test [<cmd>]     create-or-focus the test pane; run <cmd>
-                             (default: TEST_CMD from .ai-layout, else a shell)
-  ai-layout deploy [<cmd>]   same pane; run <cmd> (default: DEPLOY_CMD)
-  ai-layout help             this help
-
-Per-repo config: committed .ai-layout at the repo root (sourced zsh):
-  AI_CMD, STATUS_CMD (unset = auto projstatus --watch), TEST_CMD, DEPLOY_CMD,
-  TEST_AUTOSTART=1, TEST_PLACEMENT=right|below
-EOF
-      return 0
       ;;
     --ai)
       [[ -n "$2" ]] || { print -u2 "ai-layout: --ai needs a command."; return 2; }
