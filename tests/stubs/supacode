@@ -1,0 +1,40 @@
+#!/bin/bash
+# Fake supacode CLI for tests: logs every invocation to $AIL_TEST_LOG and
+# answers the queries ai-layout makes. Surface ids are minted from a counter
+# file — surf-0 is the surface the script "runs in", splits mint surf-1, ….
+# Focus is recorded in $AIL_TEST_FOCUS so the poll-until-it-sticks loop in
+# ai-layout converges. Split deliberately prints NOTHING useful (the real CLI
+# sometimes times out), so ai-layout must discover the new surface by polling
+# the surface list — exactly the resilience path we want under test.
+echo "supacode $*" >> "$AIL_TEST_LOG"
+
+count() { cat "$AIL_TEST_COUNTER" 2>/dev/null || echo 0; }
+
+case "$1 $2" in
+  "surface list")
+    focused=0
+    for a in "$@"; do [ "$a" = "-f" ] && focused=1; done
+    if [ "$focused" = 1 ]; then
+      cat "$AIL_TEST_FOCUS" 2>/dev/null || echo 'surf-0'
+    else
+      echo 'surf-0'
+      n=$(count); i=1
+      # not seq: BSD seq counts DOWN for `seq 1 0`, minting phantom panes
+      while [ "$i" -le "$n" ]; do echo "surf-$i"; i=$((i+1)); done
+    fi
+    ;;
+  "surface split")
+    n=$(($(count) + 1))
+    echo "$n" > "$AIL_TEST_COUNTER"
+    echo "Timed out waiting for response from Supacode" >&2
+    exit 1
+    ;;
+  "surface focus")
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = "-s" ] && echo "$a" > "$AIL_TEST_FOCUS"
+      prev="$a"
+    done
+    ;;
+esac
+exit 0

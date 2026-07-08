@@ -1,0 +1,29 @@
+# .ai-layout — per-repo config for `ai-layout`. Sourced as zsh from the repo
+# root. COMMIT this file: git worktrees inherit it because it is tracked.
+#
+# Copy to your repo root as `.ai-layout` and keep only the lines you need —
+# every key is optional.
+
+# Left pane: the AI coding tool launched after the layout is built.
+AI_CMD="claude"
+
+# Top-right pane: the project-status command, run at layout time.
+#   unset  → auto-detect: `projstatus --watch` if projstatus is installed and
+#            the repo has the task hierarchy (.projstatus, docs/tasks/, …)
+#   ""     → plain shell, no status tool
+#STATUS_CMD="projstatus --watch"
+
+# Default command for `ai-layout test`. The test pane is created on demand
+# (or at layout time with TEST_AUTOSTART) and reused across runs.
+#TEST_CMD="npm test -- --watch"
+
+# Default command for `ai-layout deploy`. Shares the test pane.
+#DEPLOY_CMD="npm run deploy"
+
+# Create the test pane at layout time too (and run TEST_CMD in it).
+#TEST_AUTOSTART=1
+
+# Where the test pane goes:
+#   "right"  → stacked under the status pane (default)
+#   "below"  → under the AI pane, full width — better for long log output
+#TEST_PLACEMENT="right"

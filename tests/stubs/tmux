@@ -1,0 +1,29 @@
+#!/bin/bash
+# Fake tmux for tests: logs every invocation to $AIL_TEST_LOG and answers the
+# queries ai-layout makes. Pane ids are minted from a counter file — %0 is
+# the pane the script "runs in", splits mint %1, %2, …
+echo "tmux $*" >> "$AIL_TEST_LOG"
+
+count() { cat "$AIL_TEST_COUNTER" 2>/dev/null || echo 0; }
+
+case "$1" in
+  display-message)
+    fmt="${@: -1}"
+    case "$fmt" in
+      *session_id*) echo '$1-@1' ;;
+      *pane_id*)    echo '%0' ;;
+    esac
+    ;;
+  split-window)
+    n=$(($(count) + 1))
+    echo "$n" > "$AIL_TEST_COUNTER"
+    echo "%$n"          # ai-layout passes -P -F '#{pane_id}'
+    ;;
+  list-panes)
+    echo '%0'
+    n=$(count); i=1
+    # not seq: BSD seq counts DOWN for `seq 1 0`, minting phantom panes
+    while [ "$i" -le "$n" ]; do echo "%$i"; i=$((i+1)); done
+    ;;
+esac
+exit 0

@@ -1,0 +1,290 @@
+#!/usr/bin/env zsh
+# ── ai-layout ────────────────────────────────────────────────────────
+# Build an AI coding workspace in the current terminal tab/window, and
+# manage its panes. Works inside Supacode and inside tmux.
+#
+#   ai-layout [--ai <cmd>]     build the 3-pane layout:
+#                                • left         : AI coding tool   (default: claude)
+#                                • top-right    : project status   (STATUS_CMD;
+#                                                 auto: projstatus --watch)
+#                                • bottom-right : yazi file manager
+#   ai-layout test [<cmd>]     create-or-focus the TEST pane and run <cmd>
+#                              (default: TEST_CMD from .ai-layout; else a shell)
+#   ai-layout deploy [<cmd>]   same pane, run <cmd> (default: DEPLOY_CMD)
+#   ai-layout help             usage
+#
+# Grammar: the first word is a verb (test|deploy|help) or the build invocation
+# begins. Flags modify a verb; they never act on their own. The legacy
+# positional AI override (`ai-layout aider`) still works.
+#
+# Split axes (tmux-style): h = left/right, v = top/bottom.
+#
+# Per-project overrides: drop a COMMITTED `.ai-layout` file at the repo root
+# (sourced as zsh) — git worktrees inherit it because it is tracked:
+#   AI_CMD="claude"                  # left pane: the AI coding tool
+#   STATUS_CMD="projstatus --watch"  # top-right at layout time; "" = plain
+#                                    # shell; unset = auto-detect projstatus
+#   TEST_CMD="flutter run"           # default command for `ai-layout test`
+#   DEPLOY_CMD=""                    # default command for `ai-layout deploy`
+#   TEST_AUTOSTART=1                 # also create the test pane at layout time
+#   TEST_PLACEMENT="right"           # test pane position: "right" (stacked
+#                                    # under the status pane) or "below" (under
+#                                    # the AI pane, full width for log output)
+#
+# The test/deploy verbs share one pane on purpose — you run one at a time, and
+# reusing the pane keeps the layout stable. Pane IDs are remembered per
+# tab/window in $TMPDIR so `ai-layout test` works mid-session, long after
+# layout time.
+#
+# Backends: the tool touches its multiplexer through exactly three kinds of
+# primitive — split (returns the new pane id), focus (plus an optional
+# run-command-in-pane), and list-panes. Each backend implements those four
+# helper functions (_ail_list / _ail_split / _ail_focus / _ail_run) and
+# everything above them is shared.
+#
+#   supacode  detected via $SUPACODE_WORKTREE_ID. Supacode sometimes performs
+#             a mutation but answers the CLI too late ("Timed out waiting for
+#             response"), so splits are verified by polling the surface list
+#             and focus retries until the tab reports it stuck. Keep that.
+#   tmux      detected via $TMUX. tmux is synchronous — split-window -P
+#             prints the new pane id immediately — so none of the polling
+#             workarounds apply here.
+#
+# Force a backend with AI_LAYOUT_BACKEND=supacode|tmux (used by tests/).
+
+ai-layout() {
+  emulate -L zsh
+
+  # ── backend detection ───────────────────────────────────────────────
+  local backend="${AI_LAYOUT_BACKEND:-}"
+  if [[ -z "$backend" ]]; then
+    if [[ -n "$SUPACODE_WORKTREE_ID" ]]; then
+      backend=supacode
+    elif [[ -n "$TMUX" ]]; then
+      backend=tmux
+    else
+      print -u2 "ai-layout: no supported multiplexer detected."
+      print -u2 "          Run inside a Supacode terminal or a tmux session."
+      return 1
+    fi
+  fi
+
+  # Defaults — a .ai-layout file (if present) may override these.
+  # STATUS_CMD sentinel "__auto__" = detect projstatus below.
+  local AI_CMD="claude" STATUS_CMD="__auto__" TEST_CMD="" DEPLOY_CMD=""
+  local TEST_AUTOSTART=0 TEST_PLACEMENT="right"
+  local root
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || root="$PWD"
+  [[ -f "$root/.ai-layout" ]] && source "$root/.ai-layout"
+
+  # ── backend primitives ──────────────────────────────────────────────
+  # self  : the pane this command runs in
+  # state : per-tab/window pane-memory file (KEY=value lines)
+  local self state tab
+
+  if [[ "$backend" == supacode ]]; then
+    tab="$SUPACODE_TAB_ID"
+    self="$SUPACODE_SURFACE_ID"
+    state="${TMPDIR:-/tmp}/ai-layout-${tab}"
+
+    # Surface IDs in my tab (ANSI stripped, blank lines dropped).
+    _ail_list() {
+      supacode surface list -t "$tab" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep .
+    }
+
+    # Print the first surface in the tab that is NOT in the passed "known" set.
+    _ail_new() {
+      local -a known=("$@")
+      local s
+      for s in ${(f)"$(_ail_list)"}; do
+        (( ${known[(I)$s]} )) || { print -r -- "$s"; return 0; }
+      done
+      return 1
+    }
+
+    # Split $1 along $2 (h|v), optionally running $3. Tolerates the slow-but-
+    # successful timeout by polling for the surface that appears. Echoes its ID.
+    _ail_split() {
+      local target="$1" dir="$2" cmd="$3"
+      local -a before
+      before=(${(f)"$(_ail_list)"})
+      if [[ -n "$cmd" ]]; then
+        supacode surface split -t "$tab" -s "$target" -d "$dir" -i "$cmd" >/dev/null 2>&1
+      else
+        supacode surface split -t "$tab" -s "$target" -d "$dir" >/dev/null 2>&1
+      fi
+      local i new
+      for i in {1..20}; do
+        new="$(_ail_new "${before[@]}")"
+        [[ -n "$new" ]] && { print -r -- "$new"; return 0; }
+        sleep 0.5
+      done
+      return 1
+    }
+
+    # Focus surface $1, retrying until the tab reports it focused. Focus is a
+    # mutation too, so it can lose the slow-timeout race; poll until it sticks.
+    _ail_focus() {
+      local want="$1" i cur
+      for i in {1..10}; do
+        cur="$(supacode surface list -t "$tab" -f 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep .)"
+        [[ "$cur" == "$want" ]] && return 0
+        supacode surface focus -t "$tab" -s "$want" >/dev/null 2>&1
+        sleep 0.4
+      done
+    }
+
+    # Focus pane $1 and run $2 in it.
+    _ail_run() {
+      supacode surface focus -t "$tab" -s "$1" -i "$2" >/dev/null 2>&1
+    }
+
+  else  # tmux
+    self="${TMUX_PANE:-$(tmux display-message -p '#{pane_id}')}"
+    # Pane memory is per window; session+window is the natural key here
+    # (a Supacode tab maps to a tmux window, not a session).
+    local wkey
+    wkey="$(tmux display-message -p '#{session_id}-#{window_id}')"
+    state="${TMPDIR:-/tmp}/ai-layout-tmux-${wkey//[^A-Za-z0-9-]/}"
+
+    _ail_list() { tmux list-panes -t "$self" -F '#{pane_id}'; }
+
+    # split-window is synchronous and -P prints the new pane id — no polling.
+    # -d keeps focus where it is; commands go in via send-keys so the pane
+    # drops back to a shell when they exit instead of closing.
+    _ail_split() {
+      local target="$1" dir="$2" cmd="$3" flag pane
+      [[ "$dir" == h ]] && flag=-h || flag=-v
+      pane="$(tmux split-window "$flag" -d -t "$target" -P -F '#{pane_id}' -c "$root")" || return 1
+      [[ -n "$cmd" ]] && { tmux send-keys -t "$pane" -l -- "$cmd"; tmux send-keys -t "$pane" Enter; }
+      print -r -- "$pane"
+    }
+
+    _ail_focus() { tmux select-pane -t "$1" 2>/dev/null; }
+
+    _ail_run() {
+      tmux select-pane -t "$1" 2>/dev/null
+      tmux send-keys -t "$1" -l -- "$2"
+      tmux send-keys -t "$1" Enter
+    }
+  fi
+
+  # ── shared helpers ──────────────────────────────────────────────────
+
+  # Per-tab/window pane memory: KEY=value lines in $state.
+  _ail_get() { grep -m1 "^$1=" "$state" 2>/dev/null | cut -d= -f2-; }
+  _ail_set() {
+    local rest
+    rest="$(grep -v "^$1=" "$state" 2>/dev/null)"
+    { [[ -n "$rest" ]] && print -r -- "$rest"; print -r -- "$1=$2"; } > "$state"
+  }
+  _ail_alive() { [[ -n "$1" ]] && _ail_list | grep -qxF "$1"; }
+
+  # Create-or-focus the shared test/deploy pane, then run $2 in it (if any).
+  _ail_run_pane() {
+    local verb="$1" cmd="$2" pane anchor dir
+    pane="$(_ail_get testpane)"
+    if ! _ail_alive "$pane"; then
+      if [[ "$TEST_PLACEMENT" == "below" ]]; then
+        anchor="$(_ail_get left)"; dir=v
+      else
+        anchor="$(_ail_get right)"; dir=v
+      fi
+      _ail_alive "$anchor" || anchor="$self"
+      pane="$(_ail_split "$anchor" "$dir")" || {
+        print -u2 "ai-layout: couldn't create the $verb pane — the multiplexer may be slow. Try again."
+        return 1
+      }
+      _ail_set testpane "$pane"
+    fi
+    if [[ -n "$cmd" ]]; then
+      _ail_run "$pane" "$cmd"
+    else
+      _ail_focus "$pane"
+    fi
+  }
+
+  # ── verbs ───────────────────────────────────────────────────────────
+  case "$1" in
+    test|deploy)
+      local verb="$1"; shift
+      local cmd="$*"
+      if [[ -z "$cmd" ]]; then
+        [[ "$verb" == test ]] && cmd="$TEST_CMD" || cmd="$DEPLOY_CMD"
+      fi
+      _ail_run_pane "$verb" "$cmd"
+      return
+      ;;
+    help|-h|--help)
+      cat <<'EOF'
+ai-layout — build an AI workspace in the current tab (Supacode) or window (tmux)
+
+  ai-layout [--ai <cmd>]     build the layout: AI tool (left) ·
+                             project status (top-right) · yazi (bottom-right)
+  ai-layout test [<cmd>]     create-or-focus the test pane; run <cmd>
+                             (default: TEST_CMD from .ai-layout, else a shell)
+  ai-layout deploy [<cmd>]   same pane; run <cmd> (default: DEPLOY_CMD)
+  ai-layout help             this help
+
+Per-repo config: committed .ai-layout at the repo root (sourced zsh):
+  AI_CMD, STATUS_CMD (unset = auto projstatus --watch), TEST_CMD, DEPLOY_CMD,
+  TEST_AUTOSTART=1, TEST_PLACEMENT=right|below
+EOF
+      return 0
+      ;;
+    --ai)
+      [[ -n "$2" ]] || { print -u2 "ai-layout: --ai needs a command."; return 2; }
+      AI_CMD="$2"
+      ;;
+    ?*)
+      AI_CMD="$1"   # legacy positional override: ai-layout aider
+      ;;
+  esac
+
+  # ── build the layout ────────────────────────────────────────────────
+
+  # Auto STATUS_CMD: projstatus --watch when the repo looks like it has the
+  # hierarchy (or opts in via .projstatus); else a plain shell.
+  if [[ "$STATUS_CMD" == "__auto__" ]]; then
+    STATUS_CMD=""
+    if command -v projstatus >/dev/null 2>&1; then
+      if [[ -f "$root/.projstatus" || -d "$root/docs/tasks" || -d "$root/tasks" || -d "$root/planning/tasks" ]]; then
+        STATUS_CMD="projstatus --watch"
+      fi
+    fi
+  fi
+
+  # 1) Side-by-side split → RIGHT half (h = left/right).
+  local right
+  right="$(_ail_split "$self" h)" || {
+    print -u2 "ai-layout: couldn't create the right pane — the multiplexer may be slow."
+    print -u2 "          Run 'ai-layout' again, or restart it if this persists."
+    return 1
+  }
+  _ail_set left "$self"
+  _ail_set right "$right"
+
+  # 2) Stacked split under RIGHT → BOTTOM-RIGHT runs yazi at the repo root.
+  #    Pass the path explicitly so it always opens in the repo, even if
+  #    ai-layout was launched from a subdirectory. No yazi installed → a
+  #    plain shell at the repo root.
+  if command -v yazi >/dev/null 2>&1; then
+    _ail_split "$right" v "yazi ${(q)root}" >/dev/null
+  else
+    _ail_split "$right" v >/dev/null
+  fi
+
+  # 3) Top-right: the project-status pane.
+  [[ -n "$STATUS_CMD" ]] && _ail_run "$right" "$STATUS_CMD"
+
+  # 4) Optional 4th pane at layout time (same as running `ai-layout test`).
+  (( TEST_AUTOSTART )) && _ail_run_pane test "$TEST_CMD"
+
+  # 5) Return focus to this pane (resiliently) and launch the AI tool here.
+  #    Run it as a child, not exec: when the AI tool exits you get your
+  #    shell prompt back instead of the pane closing.
+  _ail_focus "$self"
+  "${(z)AI_CMD}"
+}
+
+ai-layout "$@"
