@@ -260,9 +260,15 @@ EOF
     fi
   fi
 
-  # 1) Side-by-side split → RIGHT half (h = left/right).
+  # 1) Side-by-side split → RIGHT half (h = left/right). The status command
+  #    runs as this pane's INITIAL command (same mechanism as yazi below),
+  #    not typed in afterward. `split -i` has run-command semantics, whereas
+  #    `_ail_run` (focus -i) sends raw keystrokes — and its submitting newline
+  #    can land decoupled from the text under Supacode's async timing, leaving
+  #    projstatus typed-but-not-run until you press Enter. Launching it here
+  #    starts it on its own, no Enter needed. (Empty STATUS_CMD → plain shell.)
   local right
-  right="$(_ail_split "$self" h)" || {
+  right="$(_ail_split "$self" h "$STATUS_CMD")" || {
     print -u2 "ai-layout: couldn't create the right pane — the multiplexer may be slow."
     print -u2 "          Run 'ai-layout' again, or restart it if this persists."
     return 1
@@ -280,13 +286,10 @@ EOF
     _ail_split "$right" v >/dev/null
   fi
 
-  # 3) Top-right: the project-status pane.
-  [[ -n "$STATUS_CMD" ]] && _ail_run "$right" "$STATUS_CMD"
-
-  # 4) Optional 4th pane at layout time (same as running `ai-layout test`).
+  # 3) Optional 4th pane at layout time (same as running `ai-layout test`).
   (( TEST_AUTOSTART )) && _ail_run_pane test "$TEST_CMD"
 
-  # 5) Return focus to this pane (resiliently) and launch the AI tool here.
+  # 4) Return focus to this pane (resiliently) and launch the AI tool here.
   #    Run it as a child, not exec: when the AI tool exits you get your
   #    shell prompt back instead of the pane closing.
   _ail_focus "$self"

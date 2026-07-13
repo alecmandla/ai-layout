@@ -161,8 +161,11 @@ if want supacode; then
   assert_contains "supacode build: AI launched"           "$out" "AI-LAUNCHED"
   assert_contains "supacode build: side-by-side split"    "$log" "surface split -t tab1 -s surf-0 -d h"
   assert_contains "supacode build: stacked split + yazi"  "$log" "surface split -t tab1 -s surf-1 -d v -i yazi"
-  assert_contains "supacode build: status into top-right" "$log" "surface focus -t tab1 -s surf-1 -i echo STATUS-UP"
-  assert_contains "supacode build: focus returns left"    "$log" "surface focus -t tab1 -s surf-0"
+  # status rides the right split as its INITIAL command (run-command semantics),
+  # not typed in via focus -i afterward — so it starts on its own, no Enter.
+  assert_contains     "supacode build: status is the top-right split's command" "$log" "surface split -t tab1 -s surf-0 -d h -i echo STATUS-UP"
+  # and the build never hands focus to the status pane, so nothing to bounce back.
+  assert_not_contains "supacode build: focus never leaves the AI pane"          "$log" "surface focus -t tab1 -s surf-1"
   state="$(cat "$t/ai-layout-tab1")"
   assert_contains "supacode build: state left"  "$state" "left=surf-0"
   assert_contains "supacode build: state right" "$state" "right=surf-1"
