@@ -13,8 +13,14 @@ AI_CMD="claude"
 #   ""     → plain shell, no status tool
 #STATUS_CMD="projstatus --watch"
 
-# Default command for `ai-layout test`. The test pane is created on demand
-# (or at layout time with TEST_AUTOSTART) and reused across runs.
+# Command for `ai-layout test` and for the `ai-layout --test` pane. The test
+# pane is created on demand (or at layout time with TEST_AUTOSTART or --test)
+# and reused across runs. Unset, `--test` auto-detects the runner from the
+# repo (npm test / npx vitest / cargo test / pytest).
+#
+# One pane runs one command, so put multi-process setups here as a single
+# chained command rather than expecting ai-layout to manage them:
+#   TEST_CMD="npm install && npx concurrently 'npm:dev' 'npm:test:watch'"
 #TEST_CMD="npm test -- --watch"
 
 # Default command for `ai-layout deploy`. Shares the test pane.

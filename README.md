@@ -26,6 +26,15 @@ one. Works inside [tmux](https://github.com/tmux/tmux) and inside
 │                             │  npm test -- --watch │
 └─────────────────────────────┴──────────────────────┘
         … then: ai-layout test
+
+┌─────────────────────────────┬──────────────────────┐
+│                             │  projstatus --watch  │
+│   claude                    ├──────────────────────┤
+│                             │  npm test -- --watch │
+│                             │  (test suite, in     │
+│                             │   place of yazi)     │
+└─────────────────────────────┴──────────────────────┘
+        ai-layout --test
 ```
 
 Companion project: [projstatus](https://github.com/alecmandla/projstatus),
@@ -42,9 +51,41 @@ Verbs act, flags modify, config declares commands.
 |---|---|
 | `ai-layout` | build the 3-pane layout, then launch the AI tool in the current pane |
 | `ai-layout --ai <cmd>` | build with a different AI tool (`ai-layout --ai aider`) |
+| `ai-layout --test` | build with the test suite bottom-right **instead of** yazi |
 | `ai-layout test [<cmd>]` | create-or-focus the test pane; run `<cmd>` (default: `TEST_CMD`, else a shell) |
 | `ai-layout deploy [<cmd>]` | same pane; run `<cmd>` (default: `DEPLOY_CMD`) |
 | `ai-layout help` | usage |
+
+`--test` puts the repo's test suite in the bottom-right pane at layout time,
+replacing yazi rather than adding a fourth pane — for the sessions where a live
+test run matters more than a file tree. The command is `TEST_CMD` from
+`.ai-layout`; with none set, it is auto-detected:
+
+| the repo has | the pane runs |
+|---|---|
+| `package.json` with a `test` script | `npm test` |
+| `vitest.config.*` | `npx vitest` |
+| `Cargo.toml` | `cargo test` |
+| `pytest.ini` or `pyproject.toml` | `pytest` |
+| none of the above | a plain shell at the repo root |
+
+Detection is deliberately shallow — the obvious marker of each ecosystem, first
+match wins — and a miss costs nothing, since the pane just falls back to a
+shell. The `package.json` row reads the file with `node`, so it needs node on
+your `PATH`; that costs nothing real, because `npm test` needs node anyway.
+`TEST_CMD` is always the escape hatch.
+
+The pane is remembered as the test pane, so `ai-layout test` and
+`ai-layout deploy` keep targeting it for the rest of the session instead of
+splitting another one. Want yazi *and* a test pane? Build normally and run
+`ai-layout test` (or set `TEST_AUTOSTART=1`).
+
+One pane runs one command, so a suite that needs a dev server or an install
+step first belongs in `TEST_CMD` as a single chained command:
+
+```sh
+TEST_CMD="npm install && npx concurrently 'npm:dev' 'npm:test:watch'"
+```
 
 `test` and `deploy` share one pane on purpose — you run one at a time, and
 reusing the pane keeps the layout stable. Pane IDs are remembered per
@@ -98,7 +139,7 @@ see [.ai-layout.example](.ai-layout.example).
 |---|---|---|
 | `AI_CMD` | left pane: the AI coding tool | `claude` |
 | `STATUS_CMD` | top-right at layout time; `""` = plain shell | auto: `projstatus --watch` if the repo has the hierarchy |
-| `TEST_CMD` | default command for `ai-layout test` | none (plain shell) |
+| `TEST_CMD` | command for `ai-layout test` and the `--test` pane | none (auto-detected for `--test`) |
 | `DEPLOY_CMD` | default command for `ai-layout deploy` | none |
 | `TEST_AUTOSTART` | `1` = create the test pane at layout time too | `0` |
 | `TEST_PLACEMENT` | `right` (under status pane) or `below` (under AI pane, full width) | `right` |

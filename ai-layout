@@ -4,10 +4,19 @@
 # manage its panes. Works inside Supacode and inside tmux.
 #
 #   ai-layout [--ai <cmd>]     build the 3-pane layout:
-#                                • left         : AI coding tool   (default: claude)
+#              [--test]          • left         : AI coding tool   (default: claude)
 #                                • top-right    : project status   (STATUS_CMD;
 #                                                 auto: projstatus --watch)
-#                                • bottom-right : yazi file manager
+#                                • bottom-right : yazi file manager, or with
+#                                                 --test the repo's test suite
+#                                                 (TEST_CMD; auto-detected)
+#
+# --test auto-detects a runner when the repo declares no TEST_CMD, because the
+# flag is a convenience and a repo that has to be configured before it works
+# is not one. Detection is deliberately shallow — the obvious marker of each
+# ecosystem, first match wins — and a miss costs nothing: the pane falls back
+# to a plain shell, exactly as it does without yazi. It is not meant to be
+# clever, and TEST_CMD is always the escape hatch. See _ail_detect_test.
 #   ai-layout test [<cmd>]     create-or-focus the TEST pane and run <cmd>
 #                              (default: TEST_CMD from .ai-layout; else a shell)
 #   ai-layout deploy [<cmd>]   same pane, run <cmd> (default: DEPLOY_CMD)
@@ -25,6 +34,10 @@
 #   STATUS_CMD="projstatus --watch"  # top-right at layout time; "" = plain
 #                                    # shell; unset = auto-detect projstatus
 #   TEST_CMD="flutter run"           # default command for `ai-layout test`
+#                                    # and for the --test pane. One pane = one
+#                                    # command: chain multi-process setups here,
+#                                    # e.g. "npm i && npx concurrently \
+#                                    #        'npm:dev' 'npm:test:watch'"
 #   DEPLOY_CMD=""                    # default command for `ai-layout deploy`
 #   TEST_AUTOSTART=1                 # also create the test pane at layout time
 #   TEST_PLACEMENT="right"           # test pane position: "right" (stacked
@@ -62,7 +75,9 @@ ai-layout() {
 ai-layout — build an AI workspace in the current tab (Supacode) or window (tmux)
 
   ai-layout [--ai <cmd>]     build the layout: AI tool (left) ·
-                             project status (top-right) · yazi (bottom-right)
+            [--test]         project status (top-right) · yazi (bottom-right)
+                             --test: run the test suite bottom-right instead of
+                             yazi (TEST_CMD, else auto-detected)
   ai-layout test [<cmd>]     create-or-focus the test pane; run <cmd>
                              (default: TEST_CMD from .ai-layout, else a shell)
   ai-layout deploy [<cmd>]   same pane; run <cmd> (default: DEPLOY_CMD)
@@ -238,14 +253,23 @@ EOF
       _ail_run_pane "$verb" "$cmd"
       return
       ;;
-    --ai)
-      [[ -n "$2" ]] || { print -u2 "ai-layout: --ai needs a command."; return 2; }
-      AI_CMD="$2"
-      ;;
-    ?*)
-      AI_CMD="$1"   # legacy positional override: ai-layout aider
-      ;;
   esac
+
+  # No verb → the build invocation; the rest of the words are its flags.
+  local build_test=0
+  while (( $# )); do
+    case "$1" in
+      --test) build_test=1; shift ;;
+      --ai)
+        [[ -n "$2" ]] || { print -u2 "ai-layout: --ai needs a command."; return 2; }
+        AI_CMD="$2"; shift 2 ;;
+      --*)
+        print -u2 "ai-layout: unknown flag '$1' — see 'ai-layout help'."
+        return 2 ;;
+      ?*) AI_CMD="$1"; shift ;;   # legacy positional override: ai-layout aider
+      *)  shift ;;
+    esac
+  done
 
   # ── build the layout ────────────────────────────────────────────────
 
@@ -259,6 +283,32 @@ EOF
       fi
     fi
   fi
+
+  # The bottom-right test command for --test when the repo declares no
+  # TEST_CMD: sniff for the marker of each ecosystem's runner, first match
+  # wins. Nothing matched prints nothing → the pane falls back to a plain
+  # shell, the same way a missing yazi does.
+  _ail_detect_test() {
+    # package.json is JSON, so ask a JSON parser. Script VALUES legally
+    # contain braces — `eslint src/**/*.{js,ts}` and `prettier --write
+    # "**/*.{ts,md}"` are everyday boilerplate — so any scan that cuts the
+    # scripts object at its first `}` misses a test script listed below
+    # them and silently leaves you a bare shell. Requiring node costs
+    # nothing real here: the answer this branch prints is `npm test`, which
+    # needs node anyway. Unparseable file or no test script → fall through.
+    if [[ -f "$root/package.json" ]] && command -v node >/dev/null 2>&1; then
+      if node -e 'const fs=require("fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(p.scripts&&p.scripts.test?0:1)}catch(e){process.exit(1)}' \
+           "$root/package.json" 2>/dev/null; then
+        print -r -- "npm test"; return 0
+      fi
+    fi
+    local -a m
+    m=("$root"/vitest.config.*(N))
+    (( $#m )) && { print -r -- "npx vitest"; return 0 }
+    [[ -f "$root/Cargo.toml" ]] && { print -r -- "cargo test"; return 0 }
+    [[ -f "$root/pytest.ini" || -f "$root/pyproject.toml" ]] && { print -r -- "pytest"; return 0 }
+    return 1
+  }
 
   # 1) Side-by-side split → RIGHT half (h = left/right). The status command
   #    runs as this pane's INITIAL command (same mechanism as yazi below),
@@ -276,18 +326,34 @@ EOF
   _ail_set left "$self"
   _ail_set right "$right"
 
-  # 2) Stacked split under RIGHT → BOTTOM-RIGHT runs yazi at the repo root.
-  #    Pass the path explicitly so it always opens in the repo, even if
-  #    ai-layout was launched from a subdirectory. No yazi installed → a
-  #    plain shell at the repo root.
-  if command -v yazi >/dev/null 2>&1; then
+  # 2) Stacked split under RIGHT → BOTTOM-RIGHT. Normally yazi at the repo
+  #    root — pass the path explicitly so it always opens in the repo, even
+  #    if ai-layout was launched from a subdirectory; no yazi installed → a
+  #    plain shell there.
+  #
+  #    With --test the test suite takes that pane instead of yazi (it
+  #    replaces it — `ai-layout test` still adds the 4th pane when you want
+  #    both). Remember the surface as `testpane` so the test/deploy verbs
+  #    keep targeting it mid-session. The command rides the split as the
+  #    pane's INITIAL command for the same reason STATUS_CMD does above.
+  if (( build_test )); then
+    local test_cmd="$TEST_CMD" test_pane
+    [[ -n "$test_cmd" ]] || test_cmd="$(_ail_detect_test)"
+    if test_pane="$(_ail_split "$right" v "$test_cmd")"; then
+      _ail_set testpane "$test_pane"
+    else
+      print -u2 "ai-layout: couldn't create the test pane — the multiplexer may be slow."
+      print -u2 "          Run 'ai-layout test' once the layout is up."
+    fi
+  elif command -v yazi >/dev/null 2>&1; then
     _ail_split "$right" v "yazi ${(q)root}" >/dev/null
   else
     _ail_split "$right" v >/dev/null
   fi
 
   # 3) Optional 4th pane at layout time (same as running `ai-layout test`).
-  (( TEST_AUTOSTART )) && _ail_run_pane test "$TEST_CMD"
+  #    --test already put the suite on screen, so don't start it twice.
+  (( TEST_AUTOSTART && ! build_test )) && _ail_run_pane test "$TEST_CMD"
 
   # 4) Return focus to this pane (resiliently) and launch the AI tool here.
   #    Run it as a child, not exec: when the AI tool exits you get your
